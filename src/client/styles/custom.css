@@ -1,0 +1,61 @@
+/* Personal customisations, kept in one file so upstream updates merge cleanly. */
+
+@font-face {
+  font-family: 'Atkinson Hyperlegible';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url('../assets/atkinson/AtkinsonHyperlegible-Regular.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Atkinson Hyperlegible';
+  font-style: italic;
+  font-display: swap;
+  font-weight: 400;
+  src: url('../assets/atkinson/AtkinsonHyperlegible-Italic.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Atkinson Hyperlegible';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 700;
+  src: url('../assets/atkinson/AtkinsonHyperlegible-Bold.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Atkinson Hyperlegible';
+  font-style: italic;
+  font-display: swap;
+  font-weight: 700;
+  src: url('../assets/atkinson/AtkinsonHyperlegible-BoldItalic.woff2') format('woff2');
+}
+
+.ink-prose:not([data-font='serif']),
+.ink-editor[data-family='sans'] .cm-editor {
+  font-family: 'Atkinson Hyperlegible', var(--font-ui);
+}
+
+:root[data-theme='dark'] {
+  --heading-1-color: #f28b82;
+  --heading-2-color: #f5b66b;
+  --heading-3-color: #e3d26f;
+  --heading-4-color: #8fcf8a;
+  --heading-5-color: #7cb7f0;
+  --heading-6-color: #c3a1f0;
+}
+:root[data-theme='light'] {
+  --heading-1-color: #b3261e;
+  --heading-2-color: #9a5200;
+  --heading-3-color: #766000;
+  --heading-4-color: #2c6e2f;
+  --heading-5-color: #1c62a8;
+  --heading-6-color: #7240b0;
+}
+.ink-prose h1 { color: var(--heading-1-color); }
+.ink-prose h2 { color: var(--heading-2-color); }
+.ink-prose h3 { color: var(--heading-3-color); }
+.ink-prose h4 { color: var(--heading-4-color); }
+.ink-prose h5 { color: var(--heading-5-color); }
+.ink-prose h6 { color: var(--heading-6-color); }
