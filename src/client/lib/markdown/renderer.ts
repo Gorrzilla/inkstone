@@ -634,6 +634,36 @@ export interface MarkdownBlock {
     startLine: number;
     endLine: number;
     html: string;
+    kind: 'heading' | 'table' | 'text' | 'raw' | 'other';
+    level: number;
+    inline: boolean;
+}
+
+const INLINE_BLOCKS = new Set([
+    'heading_open', 'heading_close', 'paragraph_open', 'paragraph_close', 'bullet_list_open', 'bullet_list_close',
+    'ordered_list_open', 'ordered_list_close', 'list_item_open', 'list_item_close', 'inline',
+]);
+const INLINE_CONTENT = new Set([
+    'text', 'softbreak', 'hardbreak', 'strong_open', 'strong_close', 'em_open', 'em_close', 's_open', 's_close',
+    'mark_open', 'mark_close', 'code_inline', 'link_open', 'link_close', 'wikilink', 'inline_tag',
+]);
+
+function describeBlock(tokens: Token[], source: string, hasReferences: boolean): Pick<MarkdownBlock, 'kind' | 'level' | 'inline'> {
+    const token = tokens[0]!;
+    const heading = token.type === 'heading_open';
+    const kind = heading ? 'heading' : token.type === 'table_open' ? 'table'
+        : /^(?:paragraph|bullet_list|ordered_list)_open$/.test(token.type) ? 'text'
+            : /^(?:front_matter|math_block|html_block)$/.test(token.type) ? 'raw' : 'other';
+    const children = tokens.flatMap((item) => item.children ?? []).filter((child) => child.attrGet('class') !== 'heading-anchor');
+    const inline = (kind === 'text' || (heading && token.markup.startsWith('#')))
+        && !/%%|\s\^[A-Za-z0-9][\w-]*\s*$/m.test(source)
+        && !(hasReferences && children.some((child) => child.type === 'link_open'))
+        && tokens.every((item) => INLINE_BLOCKS.has(item.type))
+        && children.every((child) => INLINE_CONTENT.has(child.type)
+            || (child.type === 'text_special' && child.info === 'escape')
+            || (child.type === 'html_inline' && (child.content.includes('data-task-placeholder=') || child.content === '<span class="task-label">' || child.content === '</span>'))
+            || (heading && child.type === 'html_inline' && !child.content));
+    return { kind, level: heading ? Number(token.tag.slice(1)) : 0, inline };
 }
 
 /** Parse once with the full document environment so reference links retain their targets. */
@@ -641,6 +671,8 @@ export function renderMarkdownBlocks(source: string): { blocks: MarkdownBlock[];
     const env = emptyEnvironment();
     const tokens = md.parse(stripObsidianComments(source), env);
     const blocks: MarkdownBlock[] = [];
+    const lines = source.split(/\r\n|\r|\n/);
+    const hasReferences = Object.keys((env as { references?: object }).references ?? {}).length > 0;
     for (let i = 0; i < tokens.length; i++) {
         const token = tokens[i]!;
         if (!token.map || token.level !== 0 || token.nesting === -1) continue;
@@ -651,7 +683,10 @@ export function renderMarkdownBlocks(source: string): { blocks: MarkdownBlock[];
         }
         const raw = md.renderer.render(tokens.slice(i, end), md.options, env);
         const html = materializeTrustedTasks(DOMPurify.sanitize(raw, PURIFY_CONFIG), env.taskNonce);
-        if (html.trim()) blocks.push({ startLine: token.map[0], endLine: token.map[1], html });
+        if (html.trim()) blocks.push({
+            startLine: token.map[0], endLine: token.map[1], html,
+            ...describeBlock(tokens.slice(i, end), lines.slice(token.map[0], token.map[1]).join('\n'), hasReferences),
+        });
         i = end - 1;
     }
     return { blocks, headings: env.headings };

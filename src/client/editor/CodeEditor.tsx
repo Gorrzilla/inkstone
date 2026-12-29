@@ -24,6 +24,7 @@ export interface CodeEditorProps {
     value: string;
     live?: boolean;
     noteTitle?: string;
+    foldKey?: string | null;
     onHeadings?: (headings: Heading[]) => void;
     onChange: (value: string) => void;
     settings: EditorSettings;
@@ -43,7 +44,7 @@ export function DeferredCodeEditor({ visible, ...props }: CodeEditorProps & { vi
     // Preserve undo history across mode changes once editing has started.
     return visible || initialized ? <CodeEditor {...props}/> : null;
 }
-export function CodeEditor({ value, live = false, noteTitle = '', onHeadings, onChange, settings, sources, handlers, onReady, onScroll, onCursorLine, placeholder = t("editor.start_writing"), className, }: CodeEditorProps) {
+export function CodeEditor({ value, live = false, noteTitle = '', foldKey = null, onHeadings, onChange, settings, sources, handlers, onReady, onScroll, onCursorLine, placeholder = t("editor.start_writing"), className, }: CodeEditorProps) {
     const hostRef = useRef<HTMLDivElement>(null);
     const viewRef = useRef<EditorView | null>(null);
 
@@ -93,7 +94,7 @@ export function CodeEditor({ value, live = false, noteTitle = '', onHeadings, on
             }),
             editorTheme(),
             markdownDecorations,
-            liveCompartment.current.of(live ? livePreview((headings) => cbRef.current.onHeadings?.(headings), () => cbRef.current.noteTitle) : []),
+            liveCompartment.current.of(live ? livePreview((headings) => cbRef.current.onHeadings?.(headings), () => cbRef.current.noteTitle, foldKey) : []),
             focusModePlugin,
             typewriterPlugin,
             pasteExtension(cbRef.current.handlers),
@@ -153,7 +154,7 @@ export function CodeEditor({ value, live = false, noteTitle = '', onHeadings, on
                     : [],
             ),
         });
-        view.dispatch({ effects: liveCompartment.current.reconfigure(live ? livePreview((headings) => cbRef.current.onHeadings?.(headings), () => cbRef.current.noteTitle) : []) });
+        view.dispatch({ effects: liveCompartment.current.reconfigure(live ? livePreview((headings) => cbRef.current.onHeadings?.(headings), () => cbRef.current.noteTitle, foldKey) : []) });
     }, [settings.lineNumbers, live]);
 
     useEffect(() => {
@@ -184,9 +185,13 @@ export function CodeEditor({ value, live = false, noteTitle = '', onHeadings, on
         const current = view.state.doc.toString();
         if (current === value)
             return;
+        let from = 0;
+        while (from < current.length && from < value.length && current[from] === value[from]) from++;
+        let to = current.length;
+        let end = value.length;
+        while (to > from && end > from && current[to - 1] === value[end - 1]) { to--; end--; }
         view.dispatch({
-            changes: { from: 0, to: current.length, insert: value },
-            selection: { anchor: Math.min(view.state.selection.main.anchor, value.length) },
+            changes: { from, to, insert: value.slice(from, end) },
             annotations: externalValueUpdate.of(true),
         });
     }, [value]);
