@@ -7,6 +7,7 @@ import { initI18n, setLocaleAsync, t } from '../lib/i18n';
 import { IS_MAC } from '../lib/hotkeys';
 import { editorKeymap } from './shortcuts';
 import { noteSearch, openFindPanel, openReplacePanel } from './search';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { livePreview } from './live-preview';
 
 let view: EditorView;
@@ -38,7 +39,7 @@ afterEach(() => {
 function editor(doc: string, selection?: [number, number], live = false) {
     view = new EditorView({ parent: document.body, state: EditorState.create({
         doc, selection: selection ? EditorSelection.range(...selection) : undefined,
-        extensions: [history(), noteSearch(), keymap.of(editorKeymap), ...(live ? [livePreview(() => {})] : [])],
+        extensions: [history(), noteSearch(), keymap.of(editorKeymap), ...(live ? [markdown({ base: markdownLanguage, addKeymap: false }), livePreview(() => {})] : [])],
     }) });
     openFindPanel(view);
     return view;
@@ -384,9 +385,10 @@ describe('note find and replace', () => {
         editor('# Heading\n\ncat **cat**\n\ncat', undefined, true);
         enter('search', 'cat');
         expect(count()).toBe('1 / 3');
-        expect(view.dom.querySelector('.cm-live-block')).toBeNull();
+        expect(view.contentDOM.textContent).toContain('cat **cat**');
         closeSearchPanel(view);
-        expect(view.dom.querySelector('.cm-live-block')).not.toBeNull();
+        expect(view.contentDOM.textContent).toContain('cat cat');
+        expect(view.contentDOM.textContent).not.toContain('**');
         expect(view.state.doc.toString()).toBe('# Heading\n\ncat **cat**\n\ncat');
     });
 
