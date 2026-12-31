@@ -200,6 +200,9 @@
   background: var(--bg-raised);
   box-shadow: inset 0 0 0 2px var(--accent);
 }
+.ink-editor .cm-live-table .cm-live-cell-selected { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+.ink-editor .cm-live-table-ranged ::selection { background: transparent; }
+.ink-editor .cm-live-table-ranged .cm-live-cell-active { box-shadow: none; caret-color: transparent; }
 .ink-editor .cm-live-table-tools {
   display: flex;
   flex-wrap: wrap;

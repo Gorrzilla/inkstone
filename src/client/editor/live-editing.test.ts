@@ -155,4 +155,17 @@ describe('collapsible headings', () => {
         button(1).click();
         expect(localStorage.getItem('folds')).toBeNull();
     });
+    it('keeps the measured size of a table while it is edited', () => {
+        editor(TABLE);
+        const widgets = () => {
+            const found: number[] = [];
+            for (const set of view.state.facet(EditorView.decorations)) if (typeof set !== 'function') set.between(0, view.state.doc.length, (_from, _to, value) => {
+                if (value.spec.widget) found.push(value.spec.widget.estimatedHeight);
+            });
+            return found;
+        };
+        expect(Math.min(...widgets())).toBeGreaterThan(100);
+        edit(cell(1, 0), 'Bench vice');
+        expect(Math.min(...widgets())).toBeGreaterThan(100);
+    });
 });

@@ -2,10 +2,12 @@ import { Annotation, StateEffect, type EditorState } from '@codemirror/state';
 import { EditorView, WidgetType, runScopeHandlers } from '@codemirror/view';
 import { enhancePreview } from '../lib/markdown/enhance';
 import { useSession } from '../store/session';
+import { useUi } from '../store/ui';
 import { t, type MessageKey } from '../lib/i18n';
 import { followLink } from './live-links';
 import {
-    cellAt, cellText, cellTextStart, deleteColumn, deleteRow, editCell, escapeCell, insertColumn, insertRow, parseTable, unescapeCell, type TableModel,
+    cellAt, cellText, cellTextStart, deleteColumn, deleteRow, editCell, escapeCell, insertColumn, insertRow, parseCells, parseTable, rangeMarkdown, readCells,
+    tableMarkdown, unescapeCell, writeCells, type CellRange, type TableModel,
 } from './table-model';
 
 export const tableEdit = Annotation.define<boolean>();
@@ -13,7 +15,17 @@ export const reparse = StateEffect.define<boolean>();
 
 interface CellPosition { row: number; column: number }
 const controllers = new WeakMap<HTMLElement, TableController>();
+const heights = new Map<number, number>();
+const CELLS_MIME = 'application/x-inkstone-cells';
 const FORWARDED = /^(?:[bikezyfhBIKEZYFH]|[xX]|\/)$/;
+
+function clipboardCells(clipboard: DataTransfer): string[][] | null {
+    try {
+        const cells: unknown = JSON.parse(clipboard.getData(CELLS_MIME));
+        if (Array.isArray(cells) && cells.length && cells.every((row) => Array.isArray(row) && row.length && row.every((cell) => typeof cell === 'string'))) return cells;
+    } catch { return parseCells(clipboard.getData('text/plain'), clipboard.getData('text/html')); }
+    return null;
+}
 
 const domText = (cell: HTMLElement) => (cell.textContent ?? '').replace(/[\r\n]+/g, ' ').replace(/\u00a0/g, ' ');
 
@@ -22,13 +34,19 @@ class TableController {
     table!: HTMLTableElement;
     htmls: string[][] = [];
     active: CellPosition | null = null;
+    range: { anchor: CellPosition; head: CellPosition } | null = null;
     updating = false;
+    offset: number | null = null;
+    stopDrag: (() => void) | null = null;
     observer: ResizeObserver;
 
     constructor(readonly view: EditorView, readonly host: HTMLElement, public widget: TableWidget) {
         this.model = parseTable(widget.source)!;
         this.build();
-        this.observer = new ResizeObserver(() => view.requestMeasure());
+        this.observer = new ResizeObserver(() => {
+            if (host.offsetHeight) heights.set(this.widget.id, host.offsetHeight);
+            view.requestMeasure();
+        });
         this.observer.observe(host);
         host.addEventListener('mousedown', this.onMouseDown);
         host.addEventListener('focusin', this.onFocusIn);
@@ -36,12 +54,15 @@ class TableController {
         host.addEventListener('input', this.onInput);
         host.addEventListener('beforeinput', this.onBeforeInput);
         host.addEventListener('keydown', this.onKeyDown);
+        host.addEventListener('copy', this.onCopy);
+        host.addEventListener('cut', this.onCopy);
         host.addEventListener('paste', this.onPaste);
         host.addEventListener('drop', this.onDrop);
         document.addEventListener('selectionchange', this.onSelectionChange);
     }
 
     destroy() {
+        this.stopDrag?.();
         this.observer.disconnect();
         document.removeEventListener('selectionchange', this.onSelectionChange);
     }
@@ -67,6 +88,8 @@ class TableController {
         tools.className = 'cm-live-table-tools';
         tools.contentEditable = 'false';
         const actions: [string, MessageKey, () => void][] = [
+            ['copy', 'editor.table.copy_table', () => this.copy()],
+            ['select-column', 'editor.table.select_column', () => this.selectColumn()],
             ['add-row', 'editor.table.add_row', () => this.addRow()],
             ['add-column', 'editor.table.add_column', () => this.addColumn()],
             ['delete-row', 'editor.table.delete_row', () => this.removeRow()],
@@ -103,13 +126,58 @@ class TableController {
     }
 
     refreshTools() {
+        const range = this.bounds();
         const disabled: Record<string, boolean> = {
-            'delete-row': !this.active || this.active.row === 0,
-            'delete-column': !this.active || this.model.columns < 2,
+            'select-column': !range,
+            'delete-row': !range || range.bottom === 0,
+            'delete-column': !range || range.right - range.left + 1 >= this.model.columns,
         };
         this.host.querySelectorAll<HTMLButtonElement>('[data-table-action]').forEach((button) => {
             button.disabled = disabled[button.dataset.tableAction!] ?? false;
+            if (button.dataset.tableAction === 'copy') button.textContent = t(this.range ? 'editor.table.copy_selection' : 'editor.table.copy_table');
         });
+    }
+
+    bounds(): CellRange | null {
+        if (!this.active) return null;
+        const { anchor, head } = this.range ?? { anchor: this.active, head: this.active };
+        return {
+            top: Math.min(anchor.row, head.row), bottom: Math.max(anchor.row, head.row),
+            left: Math.min(anchor.column, head.column), right: Math.max(anchor.column, head.column),
+        };
+    }
+
+    paintRange() {
+        const range = this.range && this.bounds();
+        this.host.classList.toggle('cm-live-table-ranged', Boolean(range));
+        [...this.table.rows].forEach((row, rowIndex) => [...row.cells].forEach((cell, column) => {
+            cell.classList.toggle('cm-live-cell-selected', Boolean(range && rowIndex >= range.top && rowIndex <= range.bottom && column >= range.left && column <= range.right));
+        }));
+        this.refreshTools();
+    }
+
+    select(head: CellPosition, anchor = this.range?.anchor ?? this.active) {
+        if (!anchor) return;
+        const limit = ({ row, column }: CellPosition) => ({
+            row: Math.max(0, Math.min(row, this.model.rows.length - 1)), column: Math.max(0, Math.min(column, this.model.columns - 1)),
+        });
+        const next = { anchor: limit(anchor), head: limit(head) };
+        if (this.active?.row !== next.anchor.row || this.active.column !== next.anchor.column) this.focus(next.anchor, 'start');
+        this.range = next;
+        const cell = this.cell(next.anchor);
+        if (cell) this.setCaret(cell, 0);
+        this.paintRange();
+    }
+
+    clearRange() {
+        if (!this.range) return;
+        this.range = null;
+        this.paintRange();
+    }
+
+    selectColumn() {
+        const range = this.bounds();
+        if (range) this.select({ row: Infinity, column: range.right }, { row: 0, column: range.left });
     }
 
     update(widget: TableWidget) {
@@ -141,6 +209,11 @@ class TableController {
                     }
                 } else if (previous !== html) this.render(cell, html);
             }));
+        }
+        if (this.range) {
+            const { anchor, head } = this.range;
+            if (!this.active || !this.cell(anchor) || !this.cell(head)) this.range = null;
+            this.paintRange();
         }
         this.updating = false;
     }
@@ -179,6 +252,7 @@ class TableController {
 
     deactivate() {
         if (!this.active) return;
+        this.clearRange();
         const cell = this.cell(this.active);
         const html = this.htmls[this.active.row]?.[this.active.column];
         this.active = null;
@@ -196,6 +270,7 @@ class TableController {
         };
         const cell = this.cell(target);
         if (!cell) return;
+        this.clearRange();
         this.activate(target);
         cell.focus({ preventScroll: true });
         if (caret === 'all') window.getSelection()?.selectAllChildren(cell);
@@ -254,9 +329,23 @@ class TableController {
             annotations: tableEdit.of(true),
             userEvent: 'input.type.table',
         });
+        this.holdPosition();
     };
 
+    cellOffset(): number | null {
+        const cell = this.active && this.cell(this.active);
+        return cell ? cell.getBoundingClientRect().top - this.host.getBoundingClientRect().top : null;
+    }
+
+    holdPosition() {
+        const offset = this.cellOffset();
+        if (this.offset !== null && offset !== null && Math.abs(offset - this.offset) > 1) this.view.scrollDOM.scrollTop += offset - this.offset;
+        this.offset = null;
+    }
+
     onBeforeInput = (event: InputEvent) => {
+        this.clearRange();
+        this.offset = this.cellOffset();
         if (/^format|^insert(?:Paragraph|LineBreak)$|^history/.test(event.inputType)) event.preventDefault();
     };
 
@@ -264,11 +353,65 @@ class TableController {
         document.execCommand('insertText', false, text);
     }
 
+    fillClipboard(clipboard: DataTransfer, range: CellRange) {
+        const cells = readCells(this.model, range);
+        const rows = this.htmls.slice(range.top, range.bottom + 1).map((row) => `<tr>${row.slice(range.left, range.right + 1).map((html) => `<td>${html}</td>`).join('')}</tr>`);
+        clipboard.setData('text/plain', cells.length === 1 && cells[0]!.length === 1 ? cells[0]![0]! : rangeMarkdown(this.model, range));
+        clipboard.setData('text/html', `<table><tbody>${rows.join('')}</tbody></table>`);
+        clipboard.setData(CELLS_MIME, JSON.stringify(cells));
+    }
+
+    onCopy = (event: ClipboardEvent) => {
+        const range = this.range && this.bounds();
+        if (!range || !event.clipboardData) return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.fillClipboard(event.clipboardData, range);
+        if (event.type === 'cut') this.clearCells(range);
+    };
+
+    copy() {
+        const range = (this.range && this.bounds()) ?? { top: 0, left: 0, bottom: this.model.rows.length - 1, right: this.model.columns - 1 };
+        const { toast } = useUi.getState();
+        const listener = (event: ClipboardEvent) => {
+            if (!event.clipboardData) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            this.fillClipboard(event.clipboardData, range);
+        };
+        document.addEventListener('copy', listener, true);
+        const copied = document.execCommand('copy');
+        document.removeEventListener('copy', listener, true);
+        void (copied ? Promise.resolve() : navigator.clipboard.writeText(rangeMarkdown(this.model, range)))
+            .then(() => toast({ title: t('common.copied') }))
+            .catch(() => toast({ title: t('preview.could_not_copy'), tone: 'danger' }));
+    }
+
+    clearCells(range: CellRange) {
+        const focus = { row: range.top, column: range.left };
+        const head = { row: range.bottom, column: range.right };
+        this.restructure(writeCells(this.model, range.top, range.left, readCells(this.model, range).map((row) => row.map(() => ''))), focus);
+        this.select(head, focus);
+    }
+
+    pasteCells(cells: string[][]) {
+        const range = this.bounds();
+        if (!range) return;
+        const fill = cells.length === 1 && cells[0]!.length === 1;
+        const values = fill ? readCells(this.model, range).map((row) => row.map(() => cells[0]![0]!)) : cells;
+        const focus = { row: range.top, column: range.left };
+        this.restructure(writeCells(this.model, range.top, range.left, values), focus);
+        this.select({ row: range.top + values.length - 1, column: range.left + Math.max(...values.map((row) => row.length)) - 1 }, focus);
+    }
+
     onPaste = (event: ClipboardEvent) => {
         event.preventDefault();
         event.stopPropagation();
-        const text = event.clipboardData?.getData('text/plain').trim().replace(/\s*[\r\n]+\s*/g, ' ').replace(/\t/g, ' ');
-        if (text) this.insertText(text);
+        if (!event.clipboardData) return;
+        const text = event.clipboardData.getData('text/plain').trim().replace(/\s*[\r\n]+\s*/g, ' ').replace(/\t/g, ' ');
+        const cells = clipboardCells(event.clipboardData) ?? (this.range && text ? [[text]] : null);
+        if (cells && (this.range || cells.length > 1 || cells[0]!.length > 1)) this.pasteCells(cells);
+        else if (cells?.[0]?.[0] ?? text) this.insertText(cells?.[0]?.[0] ?? text);
     };
 
     onDrop = (event: DragEvent) => { event.preventDefault(); event.stopPropagation(); };
@@ -281,6 +424,13 @@ class TableController {
             if (!(event.target as HTMLElement).closest('button, .table-wrap')) event.preventDefault();
             return;
         }
+        if (event.shiftKey && this.active) {
+            event.preventDefault();
+            this.select(position);
+            return;
+        }
+        this.clearRange();
+        this.startDrag(position);
         if (this.active?.row === position.row && this.active.column === position.column) return;
         const cell = this.cell(position)!;
         if (!cell.childElementCount && cell.textContent === cellText(this.model, position.row, position.column)) return;
@@ -292,6 +442,25 @@ class TableController {
         const node = point?.offsetNode ?? range?.startContainer;
         if (node && cell.contains(node)) window.getSelection()?.collapse(node, point?.offset ?? range!.startOffset);
     };
+
+    startDrag(anchor: CellPosition) {
+        this.stopDrag?.();
+        const move = (event: MouseEvent) => {
+            if (!(event.buttons & 1)) { this.stopDrag?.(); return; }
+            const head = this.position(event.target);
+            if (!head || (!this.range && head.row === anchor.row && head.column === anchor.column)) return;
+            event.preventDefault();
+            if (this.range?.head.row !== head.row || this.range.head.column !== head.column) this.select(head, anchor);
+        };
+        const stop = () => {
+            document.removeEventListener('mousemove', move);
+            document.removeEventListener('mouseup', stop);
+            this.stopDrag = null;
+        };
+        document.addEventListener('mousemove', move);
+        document.addEventListener('mouseup', stop);
+        this.stopDrag = stop;
+    }
 
     onFocusIn = (event: FocusEvent) => {
         const position = this.position(event.target);
@@ -310,7 +479,10 @@ class TableController {
         if (event.ctrlKey || event.metaKey) {
             if (event.key.toLowerCase() === 'a' && !event.shiftKey && !event.altKey) {
                 event.preventDefault();
-                window.getSelection()?.selectAllChildren(cell);
+                const selected = this.offsets();
+                const whole = selected && Math.abs(selected.anchor - selected.head) === domText(cell).length;
+                if (this.range || whole) this.select({ row: Infinity, column: Infinity }, { row: 0, column: 0 });
+                else window.getSelection()?.selectAllChildren(cell);
                 return;
             }
             this.onSelectionChange();
@@ -322,6 +494,21 @@ class TableController {
         const handled = () => { event.preventDefault(); event.stopPropagation(); };
         const offsets = this.offsets();
         const caret = offsets && offsets.anchor === offsets.head ? offsets.head : null;
+        const arrow = ({ ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] } as Record<string, [number, number]>)[event.key];
+        if (event.shiftKey && arrow) {
+            const edge = arrow[0] ? this.atEdge(cell, arrow[0] as 1 | -1) : offsets?.head === (arrow[1] < 0 ? 0 : domText(cell).length);
+            if (!this.range && !edge) return;
+            handled();
+            const { row, column } = this.range?.head ?? active;
+            this.select({ row: row + arrow[0], column: column + arrow[1] });
+            return;
+        }
+        if (this.range && (event.key === 'Escape' || event.key === 'Delete' || event.key === 'Backspace')) {
+            handled();
+            if (event.key === 'Escape') this.clearRange();
+            else this.clearCells(this.bounds()!);
+            return;
+        }
         if (event.key === 'Tab') {
             handled();
             if (event.shiftKey) this.step(active, -1);
@@ -406,11 +593,20 @@ class TableController {
     }
     removeRow() {
         const { active } = this;
-        if (active) this.restructure(deleteRow(this.model, active.row), { row: Math.min(active.row, this.model.rows.length - 2), column: active.column });
+        const range = this.bounds();
+        if (!active || !range) return;
+        const top = Math.max(1, range.top);
+        let source = this.model.source;
+        for (let row = range.bottom; row >= top; row--) source = deleteRow(parseTable(source)!, row);
+        this.restructure(source, { row: Math.min(top, this.model.rows.length - (range.bottom - top + 1) - 1), column: active.column });
     }
     removeColumn() {
         const { active } = this;
-        if (active) this.restructure(deleteColumn(this.model, active.column), { row: active.row, column: Math.min(active.column, this.model.columns - 2) });
+        const range = this.bounds();
+        if (!active || !range) return;
+        let source = this.model.source;
+        for (let column = range.right; column >= range.left; column--) source = deleteColumn(parseTable(source)!, column);
+        this.restructure(source, { row: active.row, column: Math.min(range.left, this.model.columns - (range.right - range.left + 1) - 1) });
     }
     removeTable() {
         const from = this.start;
@@ -426,6 +622,7 @@ export class TableWidget extends WidgetType {
     eq(other: TableWidget) {
         return this.id === other.id && this.html === other.html && this.source === other.source && this.revision === other.revision;
     }
+    get estimatedHeight() { return heights.get(this.id) ?? this.source.split('\n').length * 38; }
     toDOM(view: EditorView) {
         const host = document.createElement('div');
         host.className = 'ink-prose cm-live-block cm-live-table';
@@ -454,4 +651,25 @@ export function tableController(view: EditorView, from: number): TableController
 
 export function isTableSource(state: EditorState, from: number, to: number): boolean {
     return parseTable(state.sliceDoc(from, to)) !== null;
+}
+
+export function pasteTable(event: ClipboardEvent, view: EditorView): boolean {
+    const cells = event.clipboardData && !event.clipboardData.files.length && clipboardCells(event.clipboardData);
+    if (!cells || (cells.length === 1 && cells[0]!.length === 1)) return false;
+    event.preventDefault();
+    const text = event.clipboardData!.getData('text/plain').trim();
+    const table = parseTable(text) ? text : tableMarkdown(cells);
+    const { from, to } = view.state.selection.main;
+    const { doc } = view.state;
+    const first = doc.lineAt(from);
+    const last = doc.lineAt(to);
+    const before = doc.sliceString(first.from, from).trim() ? '\n\n' : first.number > 1 && doc.line(first.number - 1).text.trim() ? '\n' : '';
+    const after = doc.sliceString(to, last.to).trim() ? '\n\n' : last.number === doc.lines ? '\n\n' : doc.line(last.number + 1).text.trim() ? '\n' : '';
+    const insert = before + table + after;
+    const end = from + insert.length;
+    view.dispatch({
+        changes: { from, to, insert }, selection: { anchor: after ? end : Math.min(end + 1, doc.length + insert.length - (to - from)) },
+        effects: reparse.of(false), scrollIntoView: true, userEvent: 'input.paste',
+    });
+    return true;
 }

@@ -25,6 +25,13 @@ export interface TableChange {
     textFrom: number;
 }
 
+export interface CellRange {
+    top: number;
+    left: number;
+    bottom: number;
+    right: number;
+}
+
 const DELIMITER = /^:?-+:?$/;
 
 export const escapeCell = (text: string) => text.replace(/\|/g, '\\|');
@@ -137,4 +144,61 @@ export function insertColumn(model: TableModel, at: number): string {
 export function deleteColumn(model: TableModel, column: number): string {
     if (model.columns < 2) return model.source;
     return rebuild(model, (cells) => cells.filter((_, index) => index !== column));
+}
+
+export function readCells(model: TableModel, range: CellRange): string[][] {
+    return Array.from({ length: range.bottom - range.top + 1 }, (_, row) =>
+        Array.from({ length: range.right - range.left + 1 }, (_, column) => cellText(model, range.top + row, range.left + column)));
+}
+
+const encodeCell = (text: string) => escapeCell(text.trim().replace(/\s*[\r\n]+\s*/g, '<br>').replace(/\t/g, ' '));
+
+export function writeCells(model: TableModel, row: number, column: number, cells: string[][]): string {
+    let next = model;
+    const columns = column + Math.max(...cells.map((line) => line.length));
+    while (next.columns < columns) next = parseTable(insertColumn(next, next.columns))!;
+    const lines = next.source.split('\n');
+    cells.forEach((values, index) => {
+        const target = row + index;
+        const line = next.rows[target];
+        const current = line ? rawCells(next, line) : Array<string>(next.columns).fill('');
+        values.forEach((value, offset) => { current[column + offset] = encodeCell(value); });
+        lines[target ? target + 1 : 0] = joinRow(line?.indent ?? next.rows[0]!.indent, current);
+    });
+    return lines.join('\n');
+}
+
+export function tableMarkdown(cells: string[][], delimiters: string[] = []): string {
+    const columns = Math.max(...cells.map((line) => line.length));
+    const [header, ...body] = cells.map((line) => joinRow('', Array.from({ length: columns }, (_, index) => encodeCell(line[index] ?? ''))));
+    return [header, joinRow('', Array.from({ length: columns }, (_, index) => delimiters[index] ?? '---')), ...body].join('\n');
+}
+
+export function rangeMarkdown(model: TableModel, range: CellRange): string {
+    const cells = readCells(model, range);
+    if (range.top) cells.unshift(...readCells(model, { ...range, top: 0, bottom: 0 }));
+    const { cells: delimiters } = model.delimiter;
+    return tableMarkdown(cells, delimiters.slice(range.left, range.right + 1).map((cell) => model.source.slice(cell.from, cell.to).trim()));
+}
+
+function parseTabbed(text: string): string[][] {
+    const rows: string[][] = [[]];
+    const field = /("(?:[^"]|"")*"(?=[\t\r\n]|$)|[^\t\r\n]*)(\t|\r\n|\r|\n|$)/y;
+    while (field.lastIndex <= text.length) {
+        const match = field.exec(text);
+        if (!match) break;
+        const value = match[1]!;
+        rows[rows.length - 1]!.push(/^".*"$/s.test(value) ? value.slice(1, -1).replace(/""/g, '"') : value);
+        if (!match[2]) break;
+        if (match[2] !== '\t') rows.push([]);
+    }
+    return rows;
+}
+
+export function parseCells(text: string, html = ''): string[][] | null {
+    const table = parseTable(text.trim().replace(/\r\n?/g, '\n'));
+    if (table) return readCells(table, { top: 0, left: 0, bottom: table.rows.length - 1, right: table.columns - 1 });
+    const body = text.replace(/(?:\r\n|\r|\n)$/, '');
+    if (!/<table[\s>]/i.test(html) || !/[\t\r\n]/.test(body)) return null;
+    return parseTabbed(body);
 }
