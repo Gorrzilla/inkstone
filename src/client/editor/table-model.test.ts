@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cellAt, cellText, cellTextStart, deleteColumn, deleteRow, editCell, insertColumn, insertRow, parseTable, type TableChange } from './table-model';
+import { cellAt, cellText, cellTextStart, deleteColumn, deleteRow, editCell, insertColumn, insertRow, parseCells, parseTable, rangeMarkdown, writeCells, type TableChange } from './table-model';
 
 const apply = (source: string, change: TableChange | null) =>
     change ? source.slice(0, change.from) + change.insert + source.slice(change.to) : source;
@@ -66,5 +66,22 @@ describe('table model', () => {
     it('rejects text that is not a table', () => {
         expect(parseTable('| a | b |')).toBeNull();
         expect(parseTable('| a | b |\n| - |')).toBeNull();
+    });
+    it('copies a range as a valid table with its headings', () => {
+        const model = parseTable(TABLE)!;
+        expect(rangeMarkdown(model, { top: 2, left: 1, bottom: 2, right: 1 })).toBe('| Link |\n| :----: |\n| a\\|b |');
+    });
+    it('writes a grid over cells and grows the table to fit', () => {
+        const next = parseTable(writeCells(parseTable(TABLE)!, 2, 1, [['x', 'y'], ['p|q', 'two\nlines']]))!;
+        expect([next.columns, next.rows.length]).toEqual([3, 4]);
+        expect([cellText(next, 1, 0), cellText(next, 2, 0), cellText(next, 2, 2)]).toEqual(['Vice', 'Clamps', 'y']);
+        expect([cellText(next, 3, 1), cellText(next, 3, 2)]).toEqual(['p|q', 'two<br>lines']);
+    });
+    it('reads spreadsheet and Markdown clipboards but leaves prose alone', () => {
+        const html = '<table><tr><td>a</td></tr></table>';
+        expect(parseCells('a\tb\r\n"c\nd"\t"e""f"\r\n', html)).toEqual([['a', 'b'], ['c\nd', 'e"f']]);
+        expect(parseCells('a\nb\n', html)).toEqual([['a'], ['b']]);
+        expect(parseCells('| A |\n|---|\n| 1 |')).toEqual([['A'], ['1']]);
+        expect(parseCells('two\nlines')).toBeNull();
     });
 });

@@ -12,8 +12,9 @@ import { selectMarkdownTab, moveMarkdownTabFocus } from '../features/preview/mar
 import { inlinePreview, type InlineContext } from './live-inline';
 import { foldAt, foldButton, headingSections, sectionFolding, type FoldStatus, type Section } from './live-folding';
 import { followLink } from './live-links';
-import { TableWidget, isTableSource, reparse as refresh, tableController, tableEdit } from './live-table';
+import { TableWidget, isTableSource, pasteTable, reparse as refresh, tableController, tableEdit } from './live-table';
 
+const blockHeights = new Map<string, number>();
 const focusChanged = StateEffect.define<boolean>();
 
 class RenderedBlock extends WidgetType {
@@ -24,6 +25,8 @@ class RenderedBlock extends WidgetType {
             && this.section?.from === other.section?.from && this.section?.to === other.section?.to
             && (!this.block.html.includes('data-embed-target') || this.source === other.source);
     }
+    get heightKey() { return this.block.html.replace(/data-(?:task-)?line="\d+"/g, ''); }
+    get estimatedHeight() { return blockHeights.get(this.heightKey) ?? (this.block.endLine - this.block.startLine) * 27; }
     toDOM(view: EditorView) {
         const host = document.createElement('div');
         host.className = 'ink-prose cm-live-block';
@@ -33,7 +36,11 @@ class RenderedBlock extends WidgetType {
         const { section } = this;
         if (section) host.prepend(foldButton(view, this.fold, () => section));
         let alive = true;
-        const observer = new ResizeObserver(() => view.requestMeasure());
+        const observer = new ResizeObserver(() => {
+            if (blockHeights.size > 1000) blockHeights.clear();
+            if (host.offsetHeight) blockHeights.set(this.heightKey, host.offsetHeight);
+            view.requestMeasure();
+        });
         observer.observe(host);
         cleanup.set(host, () => { alive = false; observer.disconnect(); });
         const settings = useSession.getState().settings.preview;
@@ -254,6 +261,7 @@ export function livePreview(onHeadings: (headings: Heading[]) => void, getTitle:
         return enterTable(view, (from, to) => forward ? from === line.to + 1 : to === line.from - 1, !forward);
     };
     return [field, EditorView.editorAttributes.of(() => ({ 'data-prose-font': useSession.getState().settings.appearance.proseFont })), inlinePreview((state) => state.field(field).inline), sectionFolding((state) => state.field(field).sections, foldKey),
+    Prec.high(EditorView.domEventHandlers({ paste: pasteTable })),
     Prec.high(keymap.of([
         { key: 'ArrowDown', run: vertical(true) },
         { key: 'ArrowUp', run: vertical(false) },

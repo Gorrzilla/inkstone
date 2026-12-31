@@ -181,8 +181,11 @@ export const typewriterPlugin = ViewPlugin.fromClass(
         if (this.pointerSelecting) return
         const view = this.view
         const head = view.state.selection.main.head
-        const block = view.lineBlockAt(head)
         const scroller = view.scrollDOM
+        const cell = view.contentDOM.querySelector('.cm-live-cell-active')?.getBoundingClientRect()
+        const block = cell
+          ? { top: cell.top - scroller.getBoundingClientRect().top + scroller.scrollTop, height: cell.height }
+          : view.lineBlockAt(head)
         const target = block.top - scroller.clientHeight / 2 + block.height / 2
         const delta = Math.abs(scroller.scrollTop - target)
         if (delta > 4) scroller.scrollTop = target
